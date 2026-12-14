@@ -365,6 +365,28 @@ body.kb .status{display:none}
       if (!c) { await bot("Disculpe, no reconocí el modelo. ¿Me dice la marca, el modelo y el año? Por ejemplo: Corolla 2014."); return done(); }
       st.car = c; return confirm();
     }
+    // ── Correcciones: se aplican sobre la lista que ya tenía, no la reemplazan ──
+    const editing = st.items && ["confirm", "fix", "quote"].includes(st.step);
+    if (editing) {
+      const tn0 = norm(text).trim(), nada = !parse(text, cat).length;
+      if (nada && st.step !== "quote" && /^(si|correcto|esta bien|asi esta|asi|ok|okey|dale|listo|perfecto|exacto)\b/.test(tn0)) return quote(true);
+      if (nada && st.step === "quote") {
+        const [a, b] = cat.opts;
+        if (st.ta === st.tb && /^(si|dale|ok|okey|listo|apart)/.test(tn0)) return order(null, st.ta, true);
+        if (/(econom|generic|barat)/.test(tn0)) return order(a, st.ta, true);
+        if (/(marca|original)/.test(tn0)) return order(b, st.tb, true);
+      }
+      const merged = edit(text, cat);
+      if (merged) {
+        const c = cat.needsCar ? car(text) || st.car : null;
+        if (!merged.length) { st = {}; await bot("Listo, quité todo. Mándeme lo que necesita y se lo cotizo."); exampleChips(); return done(); }
+        st = { items: merged, car: c }; return confirm(true);
+      }
+      if (nada && /(persona|encargad|asesor|humano|hablar con|yamar|llamar)/.test(tn0)) {
+        await bot("Con gusto, ya le aviso al encargado para que le escriba. Su lista queda guardada."); return confirm(true);
+      }
+      await bot("Eso no lo encontré en el catálogo de ejemplo. Su lista sigue igual:", 400); return confirm(true);
+    }
     const items = parse(text, cat);
     if (!items.length) {
       const tn = norm(text).trim();
@@ -387,15 +409,53 @@ body.kb .status{display:none}
     if (cat.needsCar && !st.car) { st.step = "car"; await bot("Con gusto. ¿Para qué carro es? Dígame marca, modelo y año."); return done(); }
     return confirm();
   }
-  async function confirm() {
+  // Aplica una corrección: "que sean 5 cuadernos", "quite la tijera", "agregue 2 reglas", "sin crayones y 3 lápices más".
+  // Cada parte de la frase cambia solo lo que nombra; lo demás de la lista se queda igual.
+  function edit(text, cat) {
+    const map = new Map(st.items);
+    let mode = null, touched = false;
+    for (const c of text.split(/[,;\n]|\s+y\s+|\s+pero\s+|\.\s/i)) {
+      const t = " " + norm(c).replace(/\s+/g, " ") + " ";
+      if (/(quit|elimin|borr|ya no|no quiero|cancel|\bsin\b|\bmenos\b)/.test(t)) mode = "del";
+      else if (/(agreg|anad|aumen|tambien|ademas|\bmas\b|\botr[oa]s?\b|extra|ponga)/.test(t)) mode = "add";
+      else if (/(mejor|cambi|que sean|en bes|en lugar|solo|nada mas|corrij|correg)/.test(t)) mode = "set";
+      const its = parse(c, cat);
+      if (!its.length) continue;
+      touched = true;
+      const explicit = t.split(" ").some(w => /^\d/.test(w) || WORDS[w]);
+      const por = t.match(/\bpor (\d{1,4})\b/);
+      if (por && its.length === 1) its[0][1] = +por[1];
+      for (const [it, n] of its) {
+        const cur = map.get(it) || 0, m = mode || "set";
+        if (m === "del") { const left = explicit && n < cur ? cur - n : 0; left ? map.set(it, left) : map.delete(it); }
+        else if (m === "add") map.set(it, cur + n);
+        else map.set(it, n);
+      }
+    }
+    return touched ? [...map.entries()] : null;
+  }
+  function fixChips() {
+    const cat = GIROS[giro], its = st.items, [i0, n0] = its[0], [iL] = its[its.length - 1];
+    const extra = cat.items.find(it => !its.some(([x]) => x === it));
+    const out = [["Así está bien", () => quote("Así está bien"), true], [`Que sean ${n0 + 2} ${i0[1]}`, () => user(`Que sean ${n0 + 2} ${i0[1]}`)]];
+    if (its.length > 1) out.push([`Sin ${iL[1]}`, () => user(`Sin ${iL[1]}`)]);
+    if (extra) out.push([`Agregue 2 ${extra[1]}`, () => user(`Agregue 2 ${extra[1]}`)]);
+    return out;
+  }
+  async function confirm(edited) {
     st.step = "confirm";
-    const head = GIROS[giro].needsCar ? `Entendí, para ${st.car}:` : `Entendí ${st.items.length === 1 ? "1 producto" : st.items.length + " productos"}:`;
+    const n = st.items.length === 1 ? "1 producto" : st.items.length + " productos";
+    const head = GIROS[giro].needsCar ? `${edited ? "Listo, así queda" : "Entendí"}, para ${st.car}:` : edited ? `Listo, así queda su lista (${n}):` : `Entendí ${n}:`;
     await bot(`${head}\n${st.items.map(line).join("\n")}\n¿Está correcto?`);
-    setChips([["Sí, correcto", quote, true], ["Quiero cambiar algo", async () => { bubble("me", "Quiero cambiar algo"); busy = true; setChips([]); st = {}; await bot("Claro. Escríbame la lista corregida y se la vuelvo a cotizar."); exampleChips(); done(); }]]);
+    setChips([["Sí, correcto", quote, true], ["Quiero cambiar algo", async () => {
+      bubble("me", "Quiero cambiar algo"); busy = true; setChips([]); st.step = "fix";
+      await bot("Claro, ¿qué le cambio? Por ejemplo: «que sean 5», «quite la tijera» o «agregue 2 reglas». Lo demás se queda igual.");
+      setChips(fixChips()); done(); }]]);
     done();
   }
-  async function quote() {
-    bubble("me", "Sí, correcto"); busy = true; setChips([]);
+  async function quote(typed) {
+    if (typed !== true) bubble("me", typeof typed === "string" ? typed : "Sí, correcto");
+    busy = true; setChips([]); st.step = "quote";
     const [a, b] = GIROS[giro].opts;
     st.ta = st.items.reduce((s, [it, n]) => s + it[3] * n, 0);
     st.tb = st.items.reduce((s, [it, n]) => s + it[4] * n, 0);
@@ -406,9 +466,10 @@ body.kb .status{display:none}
                   : [[`${a} · ${q(st.ta)}`, () => order(a, st.ta), true], [`${b} · ${q(st.tb)}`, () => order(b, st.tb)]]);
     done();
   }
-  async function order(opt, total) {
-    bubble("me", opt ? `La ${opt.toLowerCase()}, por favor` : "Sí, apártelo"); busy = true; setChips([]);
-    st.opt = opt; st.total = total;
+  async function order(opt, total, typed) {
+    if (!typed) bubble("me", opt ? `La ${opt.toLowerCase()}, por favor` : "Sí, apártelo");
+    busy = true; setChips([]);
+    st.step = "ship"; st.opt = opt; st.total = total;
     await bot(`Con gusto. Este es el detalle${opt ? " (" + opt.toLowerCase() + ")" : ""}:\n${cuadre().join("\n")}\n──────────\n*Total: ${q(total)}*`);
     await bot("¿Lo recoge en la tienda o se lo enviamos?", 400);
     setChips([["Recojo en tienda", pickup, true], ["Envío a domicilio", delivery]]);
