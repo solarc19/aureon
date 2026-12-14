@@ -28,7 +28,7 @@ a{color:inherit}
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:10px;min-height:48px;padding:0 22px;border-radius:12px;font-weight:600;text-decoration:none;border:0;cursor:pointer;font-size:16px;background:var(--navy);color:#fff}
 main{padding:clamp(24px,5vw,56px) 0 72px}
 .layout{display:grid;grid-template-columns:1fr minmax(0,380px);gap:clamp(28px,5vw,64px);align-items:start}
-@media (max-width:860px){.layout{grid-template-columns:1fr}.side{order:-1}}
+@media (max-width:860px){.layout{grid-template-columns:minmax(0,1fr)}.side{order:-1}}
 h1{font-size:clamp(32px,4.4vw,50px);margin:14px 0 16px}
 .lead{font-size:18px;color:var(--muted);max-width:52ch}
 .tabs{display:inline-flex;gap:4px;padding:4px;border-radius:12px;background:var(--card);border:1px solid var(--line);margin:26px 0 18px}
@@ -254,7 +254,7 @@ body.kb .status{display:none}
   // Busca cada producto del catálogo en el texto y toma la cantidad más cercana:
   // antes del producto ("40 sacos de cemento") o, si el cliente escribe al revés, después ("cemento 40").
   function parse(text, cat) {
-    const t = " " + norm(text).replace(/[•,;:()\n\r\t]/g, " ").replace(/\s+/g, " ") + " ";
+    const t = " " + norm(text.replace(/(\d)\.(\d)/g, "$1p$2")).replace(/[•,;:()\n\r\t]/g, " ").replace(/\s+/g, " ") + " ";
     const ms = [];
     for (const it of cat.items) for (const raw of it[2]) {
       const stem = norm(raw).trim(); if (!stem) continue;
@@ -271,9 +271,9 @@ body.kb .status{display:none}
       for (let k = 0; k < tk.length; k++) {
         const x = tk[k], nx = tk[k + 1] || "";
         let n = null;
-        if (/^\d{1,4}$/.test(x)) { if (/^(19|20)\d\d$/.test(x) || NOT_QTY.test(nx)) continue; n = +x; }
+        if (/^\d{1,4}(p\d{1,2})?$/.test(x)) { if (/^(19|20)\d\d$/.test(x) || NOT_QTY.test(nx)) continue; n = parseFloat(x.replace("p", ".")); }
         else if (WORDS[x] && !(x === "una" && /^(losa|casa|obra|pared|cotisacion)/.test(nx))) n = WORDS[x];
-        if (n && n < 1000) out.push(n);
+        if (n && n < 10000) out.push(n);
       }
       return out;
     };
@@ -299,7 +299,9 @@ body.kb .status{display:none}
 
   // ── Conversación ──
   const chat = $("#chat"), chips = $("#chips");
-  let giro = "libreria", st = {}, busy = false, orderNo = 1044;
+  let giro = "libreria", st = {}, busy = false, orderNo = 1044, gen = 0;
+  const STALE = Symbol("stale");                       // la conversación cambió (otra pestaña): se descarta lo pendiente
+  const quiet = e => { if (e !== STALE) throw e; };
   function bubble(who, text, photo) {
     const el = document.createElement("div");
     el.className = "msg " + who;
@@ -315,15 +317,18 @@ body.kb .status{display:none}
   const clock = () => new Date().toLocaleTimeString("es-GT", { hour: "numeric", minute: "2-digit", hour12: true });
   const toBottom = () => requestAnimationFrame(() => { chat.scrollTop = chat.scrollHeight; });
   async function bot(text, delay = 700) {
+    const my = gen;
     const ty = document.createElement("div"); ty.className = "typing"; ty.setAttribute("aria-hidden", "true");
     ty.innerHTML = "<i></i><i></i><i></i>"; chat.append(ty); toBottom(); $("#estado").textContent = "escribiendo…";
-    await wait(delay + Math.min(900, text.length * 6)); ty.remove(); $("#estado").textContent = "en línea"; bubble("bot", text);
+    await wait(delay + Math.min(900, text.length * 6)); ty.remove();
+    if (my !== gen) throw STALE;
+    $("#estado").textContent = "en línea"; bubble("bot", text);
   }
   function setChips(list) {
     chips.replaceChildren();
     for (const [label, fn, alt] of list) {
       const b = document.createElement("button"); b.type = "button"; b.className = "chip" + (alt ? " alt" : "");
-      b.textContent = label; b.addEventListener("click", () => { if (!busy) fn(); }); chips.append(b);
+      b.textContent = label; b.addEventListener("click", () => { if (!busy) Promise.resolve(fn()).catch(quiet); }); chips.append(b);
     }
     toBottom();
   }
@@ -336,7 +341,7 @@ body.kb .status{display:none}
     bubble("me", "", true);
     await handle("6 cuadernos cuadriculados\n2 cajas de crayones\n1 tijera punta roma\n3 lapices\n1 goma blanca\n1 regla de 30 cm\n1 pegamento en barra", true);
   }
-  function user(text) { bubble("me", text); handle(text); }
+  function user(text) { bubble("me", text); handle(text).catch(quiet); }
 
   async function handle(text, fromPhoto) {
     busy = true; setChips([]);
@@ -362,8 +367,17 @@ body.kb .status{display:none}
     }
     const items = parse(text, cat);
     if (!items.length) {
-      if (/^(hola|buenas|buen dia|buenos dias|buenas tardes|buenas noches)\b/.test(norm(text).trim()))
+      const tn = norm(text).trim();
+      if (/^(hola|buenas|buen dia|buenos dias|buenas tardes|buenas noches)\b/.test(tn))
         await bot("¡Buenas! Con gusto le ayudo. Mándeme su lista o la foto, y se la cotizo.");
+      else if (/(cuanto|precio|bale|cuesta|cotis)/.test(tn))
+        await bot("Con gusto le doy precios. Mándeme qué necesita, o la foto de la lista, y le cotizo cada cosa con el total.");
+      else if (/(persona|encargad|asesor|humano|hablar con|yamar|llamar)/.test(tn))
+        await bot("Con gusto, ya le aviso al encargado para que le escriba. Mientras tanto, si me manda su lista, se la voy cotizando.");
+      else if (/(donde|direcc|ubicacion|horario|abren|cierran|domicilio|entrega)/.test(tn))
+        await bot("En su negocio, aquí el asistente le contesta la dirección, el horario y si hacen entregas, tal como usted lo deje anotado.");
+      else if (/^(gracias|ok|okey|dale|perfecto|listo)\b/.test(tn))
+        await bot("¡Con mucho gusto! Aquí estoy cuando necesite cotizar algo.");
       else
         await bot("No encontré eso en el catálogo de ejemplo. En su negocio, una consulta así se la paso a una persona para que le responda.");
       exampleChips(); return done();
@@ -479,7 +493,7 @@ body.kb .status{display:none}
   function done() { busy = false; }
 
   function start(g) {
-    giro = g; st = {}; const cat = GIROS[g];
+    gen++; busy = false; giro = g; st = {}; const cat = GIROS[g];
     const nombre = PERS ? PERS.n : cat.biz;
     $("#biz").textContent = nombre; $("#ini").textContent = PERS ? PERS.n.replace(/^(ferreter[ií]a|librer[ií]a|repuestos|venta de repuestos|farmacia|abarroter[ií]a|tienda)\s+/i, "").charAt(0).toUpperCase() || cat.ini : cat.ini;
     if (PERS) { $("#eyebrow").textContent = PERS.p ? `Prueba gratis · Preparada para ${PERS.p}` : "Prueba gratis · Preparada para usted";
@@ -496,7 +510,7 @@ body.kb .status{display:none}
     const pide = { libreria: "Mándeme la lista de útiles como la tenga, en foto o escrita, y se la cotizo al momento.",
                    ferreteria: "Mándeme su lista de materiales como la tenga, y se la cotizo al momento.",
                    repuestos: "Dígame qué repuesto busca y para qué carro, y se lo cotizo al momento." }[g];
-    bot(PERS ? `¡Buenas! 👋 Le saluda el asistente de ${PERS.n}. ${pide}` : "¡Buenas! Soy el asistente de " + cat.biz.replace("Su ", "su ") + ". " + pide, 300);
+    bot(PERS ? `¡Buenas! 👋 Le saluda el asistente de ${PERS.n}. ${pide}` : "¡Buenas! Soy el asistente de " + cat.biz.replace("Su ", "su ") + ". " + pide, 300).catch(quiet);
     exampleChips();
   }
   document.querySelectorAll(".tabs button").forEach(b => b.addEventListener("click", () => {
