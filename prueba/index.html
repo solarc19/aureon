@@ -201,7 +201,7 @@ body.kb .status{display:none}
   const wait = ms => new Promise(r => setTimeout(r, reduce ? 0 : ms));
   const q = n => "Q" + n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const norm = t => t.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
-    .replace(/ll/g, "y").replace(/z/g, "s").replace(/v/g, "b").replace(/[¿?¡!.]/g, " ");
+    .replace(/ll/g, "y").replace(/z/g, "s").replace(/v/g, "b").replace(/k/g, "c").replace(/[¿?¡!.]/g, " ");
 
   // ── Catálogos de ejemplo: [nombre, unidad plural, raíces que reconoce, precio A, precio B] ──
   const GIROS = {
@@ -246,8 +246,8 @@ body.kb .status{display:none}
     ["cibic", "Honda Civic"], ["crb", "Honda CR-V"], ["sentra", "Nissan Sentra"], ["frontier", "Nissan Frontier"], ["accent", "Hyundai Accent"], ["elantra", "Hyundai Elantra"],
     ["tucson", "Hyundai Tucson"], ["mazda 3", "Mazda 3"], ["picanto", "Kia Picanto"], ["rio", "Kia Rio"], ["aveo", "Chevrolet Aveo"], ["spark", "Chevrolet Spark"], ["swift", "Suzuki Swift"], ["l200", "Mitsubishi L200"]];
   const WORDS = { un: 1, una: 1, uno: 1, dos: 2, tres: 3, cuatro: 4, cinco: 5, seis: 6, siete: 7, ocho: 8, nuebe: 9, dies: 10,
-    once: 11, doce: 12, trece: 13, catorce: 14, quince: 15, beinte: 20, beynte: 20, treinta: 30, cuarenta: 40, cincuenta: 50, cien: 100, docena: 12 };
-  const NOT_QTY = /^(cm|mm|pulg|pulgada|pulgadas|kg|kilos?|ml|gr|g|w|watts|bolts?|años?|anos?)$/;
+    once: 11, doce: 12, docenas: 12, trece: 13, catorce: 14, quince: 15, beinte: 20, beynte: 20, treinta: 30, cuarenta: 40, cincuenta: 50, cien: 100, docena: 12 };
+  const NOT_QTY = /^(cm|mm|pulg|pulgada|pulgadas|cg|cilos?|ml|gr|g|w|watts|bolts?|años?|anos?)$/;
 
   // ── Lectura de la lista ──
   // Entiende listas con o sin comas: "40 sacos de cemento 12 varillas de 3/8 2 lb de alambre".
@@ -271,8 +271,10 @@ body.kb .status{display:none}
       for (let k = 0; k < tk.length; k++) {
         const x = tk[k], nx = tk[k + 1] || "";
         let n = null;
+        if (x === "media" && /^docena/.test(nx)) { out.push(6); k++; continue; }
         if (/^\d{1,4}(p\d{1,2})?$/.test(x)) { if (/^(19|20)\d\d$/.test(x) || NOT_QTY.test(nx)) continue; n = parseFloat(x.replace("p", ".")); }
         else if (WORDS[x] && !(x === "una" && /^(losa|casa|obra|pared|cotisacion)/.test(nx))) n = WORDS[x];
+        if (n && /^docenas?$/.test(nx) && x !== "docena") { n *= 12; k++; }
         if (n && n < 10000) out.push(n);
       }
       return out;
@@ -346,6 +348,35 @@ body.kb .status{display:none}
   async function handle(text, fromPhoto) {
     busy = true; setChips([]);
     const cat = GIROS[giro];
+    // A media compra el cliente puede cambiar la lista ("mejor que sean 5", "agregue 2 reglas"): se ajusta y se vuelve a confirmar.
+    const LATE = ["ship", "time", "name", "invoice", "nit", "pay", "address"];
+    if (st.items && LATE.includes(st.step) && parse(text, cat).length
+        && (st.step !== "address" || /(quit|agreg|anad|mejor|cambi|que sean|tambien|ademas|\bmas\b|\bsin\b)/.test(norm(text)))) {
+      const merged = edit(text, cat);
+      if (merged && merged.length) { st = { items: merged, car: cat.needsCar ? car(text) || st.car : null }; await bot("Claro, le ajusto el pedido.", 300); return confirm(true); }
+    }
+    if (st.step === "ship") {
+      const tn = norm(text);
+      if (/(recoj|recog|paso|pasar|tienda|boy por|llego)/.test(tn)) return pickup(true);
+      if (/(enbi|domicil|mand|yeb|traig|entreg|a mi casa)/.test(tn)) return delivery(true);
+      await bot("¿Lo pasa a recoger a la tienda o se lo enviamos a domicilio?");
+      setChips([["Recojo en tienda", pickup, true], ["Envío a domicilio", delivery]]); return done();
+    }
+    if (st.step === "invoice") {
+      const tn = norm(text), nit = text.replace(/[^\dkK-]/g, "").toUpperCase();
+      if (/\d{4,12}-?[\dK]$/.test(nit)) { st.step = "nit"; return handle(nit); }
+      if (/\bnit\b|\bnid\b/.test(tn) && !/sin nit/.test(tn)) return askNit(true);
+      if (/(consumidor|final|\bcf\b|\bc f\b|sin nit|\bno\b|ninguna|asi nomas)/.test(tn)) return cf(true);
+      await bot("¿La factura va a consumidor final o con NIT?");
+      setChips([["Consumidor final", cf, true], ["Con NIT", askNit]]); return done();
+    }
+    if (st.step === "pay") {
+      const tn = norm(text), ways = payWays();
+      const w = /(efectib|cash|contado)/.test(tn) ? ways[0] : /(transfer|deposit|banca|yuca|cuenta)/.test(tn) ? ways[1] : /(tarjet|pos|bisa|visa|credito|debito)/.test(tn) ? ways[2] : null;
+      if (w) return pay(w, true);
+      await bot("¿Paga en efectivo, por transferencia o con tarjeta?");
+      setChips(ways.map((x, k) => [x, () => pay(x), k === 0])); return done();
+    }
     if (st.step === "address") {
       if (norm(text).trim().length < 6) { await bot("¿Me regala la dirección completa, con zona? Por ejemplo: 5a avenida 10-20, zona 1."); return done(); }
       st.address = text.trim(); return askTime();
@@ -356,6 +387,7 @@ body.kb .status{display:none}
       st.name = text.trim().replace(/\b\p{Ll}/gu, c => c.toUpperCase()); return askInvoice();
     }
     if (st.step === "nit") {
+      if (/(no tengo|consumidor|\bcf\b|sin nit|mejor no)/.test(norm(text))) return cf(true);
       const nit = text.replace(/\s/g, "").toUpperCase();
       if (!/^\d{4,12}-?[\dK]$/.test(nit)) { await bot("Ese NIT no parece completo. ¿Me lo escribe otra vez? Por ejemplo: 1234567-8."); return done(); }
       st.invoice = "NIT " + nit; return askPay();
@@ -382,10 +414,17 @@ body.kb .status{display:none}
         if (!merged.length) { st = {}; await bot("Listo, quité todo. Mándeme lo que necesita y se lo cotizo."); exampleChips(); return done(); }
         st = { items: merged, car: c }; return confirm(true);
       }
-      if (nada && /(persona|encargad|asesor|humano|hablar con|yamar|llamar)/.test(tn0)) {
-        await bot("Con gusto, ya le aviso al encargado para que le escriba. Su lista queda guardada."); return confirm(true);
+      if (nada && /(enbio|domicil|entreg|lleban|mandan)/.test(tn0)) {
+        await bot(`Sí hacemos envíos: dentro de la ciudad cuesta ${q(cat.envio)}. Se lo sumo al final si lo pide a domicilio.`); return confirm("igual");
       }
-      await bot("Eso no lo encontré en el catálogo de ejemplo. Su lista sigue igual:", 400); return confirm(true);
+      if (nada && /(horario|abren|cierran|donde|direcc|ubicacion)/.test(tn0)) {
+        await bot("En su negocio, aquí el asistente contesta la dirección y el horario, tal como usted lo deje anotado. Su lista queda guardada."); return confirm("igual");
+      }
+      if (nada && /(cuanto|precio|bale|cuesta|total)/.test(tn0)) { await bot("Le doy los precios y el total en cuanto me confirme la lista.", 300); return confirm("igual"); }
+      if (nada && /(persona|encargad|asesor|humano|hablar con|yamar|llamar)/.test(tn0)) {
+        await bot("Con gusto, ya le aviso al encargado para que le escriba. Su lista queda guardada."); return confirm("igual");
+      }
+      await bot("Eso no lo encontré en el catálogo de ejemplo. En su negocio, una consulta así se la paso a una persona.", 400); return confirm("igual");
     }
     const items = parse(text, cat);
     if (!items.length) {
@@ -419,7 +458,9 @@ body.kb .status{display:none}
       if (/(quit|elimin|borr|ya no|no quiero|cancel|\bsin\b|\bmenos\b)/.test(t)) mode = "del";
       else if (/(agreg|anad|aumen|tambien|ademas|\bmas\b|\botr[oa]s?\b|extra|ponga)/.test(t)) mode = "add";
       else if (/(mejor|cambi|que sean|en bes|en lugar|solo|nada mas|corrij|correg)/.test(t)) mode = "set";
-      const its = parse(c, cat);
+      let its = parse(c, cat);
+      if (!its.length && mode === "del")   // "quite el filtro": basta una palabra del nombre de algo que ya está en la lista
+        its = [...map.keys()].filter(it => norm(it[0]).split(" ").some(w => w.length > 3 && t.includes(" " + w + " "))).map(it => [it, 1]);
       if (!its.length) continue;
       touched = true;
       const explicit = t.split(" ").some(w => /^\d/.test(w) || WORDS[w]);
@@ -445,7 +486,7 @@ body.kb .status{display:none}
   async function confirm(edited) {
     st.step = "confirm";
     const n = st.items.length === 1 ? "1 producto" : st.items.length + " productos";
-    const head = GIROS[giro].needsCar ? `${edited ? "Listo, así queda" : "Entendí"}, para ${st.car}:` : edited ? `Listo, así queda su lista (${n}):` : `Entendí ${n}:`;
+    const head = GIROS[giro].needsCar ? `${edited === "igual" ? "Su lista va así" : edited ? "Listo, así queda" : "Entendí"}, para ${st.car}:` : edited === "igual" ? `Su lista va así (${n}):` : edited ? `Listo, así queda su lista (${n}):` : `Entendí ${n}:`;
     await bot(`${head}\n${st.items.map(line).join("\n")}\n¿Está correcto?`);
     setChips([["Sí, correcto", quote, true], ["Quiero cambiar algo", async () => {
       bubble("me", "Quiero cambiar algo"); busy = true; setChips([]); st.step = "fix";
@@ -471,6 +512,7 @@ body.kb .status{display:none}
     busy = true; setChips([]);
     st.step = "ship"; st.opt = opt; st.total = total;
     await bot(`Con gusto. Este es el detalle${opt ? " (" + opt.toLowerCase() + ")" : ""}:\n${cuadre().join("\n")}\n──────────\n*Total: ${q(total)}*`);
+    st.step = "ship";
     await bot("¿Lo recoge en la tienda o se lo enviamos?", 400);
     setChips([["Recojo en tienda", pickup, true], ["Envío a domicilio", delivery]]);
     done();
@@ -479,13 +521,15 @@ body.kb .status{display:none}
     pi = pi || (st.opt && st.opt === GIROS[giro].opts[1] ? 4 : 3);
     return st.items.map(([it, k]) => `${k} ${k === 1 ? it[0] : it[1]} a ${q(it[pi])}${k === 1 ? "" : " c/u"} = ${q(it[pi] * k)}`);
   }
-  async function pickup() {
-    bubble("me", "Recojo en tienda"); busy = true; setChips([]);
+  async function pickup(typed) {
+    if (typed !== true) bubble("me", "Recojo en tienda");
+    busy = true; setChips([]);
     st.mode = "pickup"; st.address = null;
     return askTime();
   }
-  async function delivery() {
-    bubble("me", "Envío a domicilio"); busy = true; setChips([]);
+  async function delivery(typed) {
+    if (typed !== true) bubble("me", "Envío a domicilio");
+    busy = true; setChips([]);
     st.mode = "delivery"; st.step = "address";
     await bot(`El envío dentro de la ciudad cuesta ${q(GIROS[giro].envio)}. ¿A qué dirección se lo mandamos? Incluya la zona, por favor.`);
     setChips([["5a avenida 10-20, zona 1", () => user("5a avenida 10-20, zona 1")]]);
@@ -517,15 +561,26 @@ body.kb .status{display:none}
   async function askInvoice() {
     st.step = "invoice";
     await bot(`Gracias, ${st.name.split(" ")[0]}. ¿La factura va a consumidor final o con NIT?`);
-    setChips([["Consumidor final", async () => { bubble("me", "Consumidor final"); busy = true; setChips([]); st.invoice = "Consumidor final"; await askPay(); }, true],
-              ["Con NIT", async () => { bubble("me", "Con NIT"); busy = true; setChips([]); st.step = "nit"; await bot("Con gusto. ¿Cuál es su NIT?"); setChips([["1234567-8", () => user("1234567-8")]]); done(); }]]);
+    setChips([["Consumidor final", cf, true], ["Con NIT", askNit]]);
     done();
+  }
+  async function cf(typed) {
+    if (typed !== true) bubble("me", "Consumidor final");
+    busy = true; setChips([]); st.invoice = "Consumidor final"; await askPay();
+  }
+  async function askNit(typed) {
+    if (typed !== true) bubble("me", "Con NIT");
+    busy = true; setChips([]); st.step = "nit"; await bot("Con gusto. ¿Cuál es su NIT?"); setChips([["1234567-8", () => user("1234567-8")]]); done();
+  }
+  const payWays = () => st.mode === "delivery" ? ["Efectivo contra entrega", "Transferencia", "Tarjeta contra entrega"] : ["Efectivo en tienda", "Transferencia", "Tarjeta en tienda"];
+  async function pay(w, typed) {
+    if (typed !== true) bubble("me", w);
+    busy = true; setChips([]); st.pay = w; await finish();
   }
   async function askPay() {
     st.step = "pay";
-    const ways = st.mode === "delivery" ? ["Efectivo contra entrega", "Transferencia", "Tarjeta contra entrega"] : ["Efectivo en tienda", "Transferencia", "Tarjeta en tienda"];
     await bot("Por último, ¿cómo va a pagar?");
-    setChips(ways.map((w, k) => [w, async () => { bubble("me", w); busy = true; setChips([]); st.pay = w; await finish(); }, k === 0]));
+    setChips(payWays().map((w, k) => [w, () => pay(w), k === 0]));
     done();
   }
   async function finish() {
