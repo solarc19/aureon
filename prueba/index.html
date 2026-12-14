@@ -384,7 +384,7 @@ body.kb .status{display:none}
     if (st.step === "time") { st.time = text.trim(); return askName(); }
     if (st.step === "name") {
       if (norm(text).trim().length < 3) { await bot("¿Me regala su nombre para anotar el pedido?"); return done(); }
-      st.name = text.trim().replace(/\b\p{Ll}/gu, c => c.toUpperCase()); return askInvoice();
+      st.name = text.trim().toLowerCase().replace(/(^|[\s-])\p{Ll}/gu, c => c.toUpperCase()); return askInvoice();
     }
     if (st.step === "nit") {
       if (/(no tengo|consumidor|\bcf\b|sin nit|mejor no)/.test(norm(text))) return cf(true);
